@@ -27,9 +27,12 @@ from pydantic import BaseModel, Field
 
 from composer import (
     DEFAULT_MODEL,
+    build_grounded_brief,
     compose_async,
     compose_sync,
     generate_reply_async,
+    get_diagnostics,
+    grounded_fallback_compose,
     is_auto_reply,
     is_customer_eligible,
     is_hostile_or_opt_out,
@@ -41,10 +44,10 @@ from composer import (
 
 load_env_file()
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
 MAX_ACTIONS_PER_TICK = 20
-TICK_TIMEOUT_BUDGET_SECONDS = 11.5
-PER_CALL_TIMEOUT_SECONDS = 9.0
+TICK_TIMEOUT_BUDGET_SECONDS = 10.5
+PER_CALL_TIMEOUT_SECONDS = 8.0
 VALID_SCOPES = {"category", "merchant", "customer", "trigger"}
 
 app = FastAPI(title="Vera AI Challenge Bot", version=APP_VERSION)
@@ -147,6 +150,12 @@ async def healthz() -> dict[str, Any]:
         "uptime_seconds": int(time.time() - START_TIME),
         "contexts_loaded": counts,
     }
+
+
+@app.get("/v1/diagnostics")
+async def diagnostics() -> dict[str, Any]:
+    """Safe, non-secret diagnostics for verifying LLM configuration and latency."""
+    return get_diagnostics()
 
 
 @app.get("/v1/metadata")
@@ -323,9 +332,13 @@ async def tick(body: TickBody) -> dict[str, Any]:
 
     for item in selected:
         outcome = completed_by_conv.get(item["conv_id"])
-        if not outcome:
-            continue
-        res = outcome["res"]
+        if outcome:
+            res = outcome["res"]
+        else:
+            brief = build_grounded_brief(
+                item["category"], item["merchant"], item["trg"], item["customer"]
+            )
+            res = grounded_fallback_compose(brief)
         pair = (item["merchant_id"], item["conv_id"])
         if pair in seen_pairs:
             continue

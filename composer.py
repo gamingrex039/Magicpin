@@ -119,16 +119,53 @@ class ReplyOutput(BaseModel):
 # ---------------------------------------------------------------------------
 
 _client: Optional[genai.Client] = None
+_diagnostics: dict[str, Any] = {
+    "llm_configured": False,
+    "last_outcome": "not_called",
+    "last_error_type": None,
+    "last_error_message": None,
+    "last_latency_ms": None,
+}
+
+
+def get_diagnostics() -> dict[str, Any]:
+    """Return safe, non-secret LLM runtime diagnostics."""
+    api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+    return {
+        **_diagnostics,
+        "llm_configured": bool(api_key and api_key != "dummy_key_for_import"),
+        "model": DEFAULT_MODEL,
+    }
+
+
+def _record_diag(outcome: str, latency_ms: int, err: Optional[Exception] = None) -> None:
+    _diagnostics["last_outcome"] = outcome
+    _diagnostics["last_latency_ms"] = latency_ms
+    if err is None:
+        _diagnostics["last_error_type"] = None
+        _diagnostics["last_error_message"] = None
+    else:
+        _diagnostics["last_error_type"] = type(err).__name__
+        msg = str(err)
+        # Scrub anything resembling an API key
+        msg = re.sub(r"AIza[0-9A-Za-z_-]{20,}", "<redacted>", msg)
+        _diagnostics["last_error_message"] = msg[:240]
 
 
 def get_genai_client() -> Optional[genai.Client]:
-    """Return a cached genai.Client if GEMINI_API_KEY (or GOOGLE_API_KEY) is configured."""
+    """Return a cached genai.Client with fast fail-closed HTTP timeouts if API key is configured."""
     global _client
     api_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
     if not api_key or api_key == "dummy_key_for_import":
         return None
     if _client is None:
-        _client = genai.Client(api_key=api_key)
+        _client = genai.Client(
+            api_key=api_key,
+            http_options={
+                "timeout": 7500,
+                "retry_options": {"attempts": 1},
+            },
+        )
     return _client
 
 
@@ -692,19 +729,23 @@ async def compose_async(
     merchant: dict[str, Any],
     trigger: dict[str, Any],
     customer: Optional[dict[str, Any]] = None,
-    timeout_seconds: float = 10.5,
+    timeout_seconds: float = 8.0,
 ) -> dict[str, Any]:
     """
     Asynchronously compose a message using Gemini 3.8 Flash structured outputs.
     Validates against category taboos and falls back to grounded deterministic composition on timeout/error.
     """
+    import time as _time
+
     brief = build_grounded_brief(category, merchant, trigger, customer)
     client = get_genai_client()
     if client is None:
+        _record_diag("not_configured", 0)
         return grounded_fallback_compose(brief)
 
     prompt = _build_compose_input(brief)
     schema = CompositionOutput.model_json_schema()
+    t0 = _time.time()
 
     try:
         interaction = await asyncio.wait_for(
@@ -753,18 +794,22 @@ async def compose_async(
                         "schema": schema,
                     },
                 ),
-                timeout=6.0,
+                timeout=4.0,
             )
             parsed_retry = _extract_interaction_json(retry_interaction)
             result = validate_and_clean_composition(parsed_retry, brief)
             _, still_bad = _sanitize_taboos(result["body"], brief["taboo_phrases"])
             if still_bad:
+                _record_diag("taboo_fallback", int((_time.time() - t0) * 1000))
                 return grounded_fallback_compose(brief)
 
         if not result["body"]:
+            _record_diag("empty_fallback", int((_time.time() - t0) * 1000))
             return grounded_fallback_compose(brief)
+        _record_diag("ok", int((_time.time() - t0) * 1000))
         return result
-    except Exception:
+    except Exception as exc:
+        _record_diag("error", int((_time.time() - t0) * 1000), exc)
         return grounded_fallback_compose(brief)
 
 
