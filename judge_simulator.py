@@ -20,24 +20,41 @@ Author: magicpin AI Challenge Team
 # ██████  CONFIGURATION - EDIT THIS SECTION ██████
 # =============================================================================
 
+import os
+from pathlib import Path
+
+def _load_local_env():
+    for env_path in (Path(__file__).resolve().parent / ".env", Path.home() / ".env"):
+        if not env_path.exists():
+            continue
+        for raw in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k, v = k.strip(), v.strip().strip('"').strip("'")
+            if k and k not in os.environ:
+                os.environ[k] = v
+
+_load_local_env()
+
 # Your bot's URL (where your bot is running)
-BOT_URL = "http://localhost:8080"
+BOT_URL = os.environ.get("BOT_URL", "http://localhost:8080")
 
 # Choose your LLM provider: "openai", "anthropic", "gemini", "deepseek", "groq", "ollama", "openrouter"
-LLM_PROVIDER = "gemini"
+LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "gemini")
 
-import os
-# Your API key (paste your key here)
+# Your API key (paste your key here or set GEMINI_API_KEY in .env)
 LLM_API_KEY = os.environ.get("GEMINI_API_KEY", "")  # <-- PUT YOUR API KEY HERE
 
 # Model to use (leave empty for default, or specify like "gpt-4o", "claude-3-5-sonnet-20241022", etc.)
-LLM_MODEL = "gemini-3.8-flash"
+LLM_MODEL = os.environ.get("LLM_MODEL", "gemini-3.8-flash")
 
 # For Ollama only: local server URL
 OLLAMA_URL = "http://localhost:11434"
 
 # Which test to run by default
-TEST_SCENARIO = "all"
+TEST_SCENARIO = os.environ.get("TEST_SCENARIO", "all")
 
 # =============================================================================
 # ██████  END OF CONFIGURATION - DON'T EDIT BELOW THIS LINE ██████
@@ -362,7 +379,7 @@ class DatasetLoader:
             cat_dir = self.dataset_dir / "categories"
             if cat_dir.exists():
                 for f in cat_dir.glob("*.json"):
-                    data = json.load(open(f))
+                    data = json.load(open(f, encoding="utf-8"))
                     self.categories[data.get("slug", f.stem)] = data
 
             for name, container, key in [
@@ -372,7 +389,7 @@ class DatasetLoader:
             ]:
                 path = self.dataset_dir / name
                 if path.exists():
-                    data = json.load(open(path))
+                    data = json.load(open(path, encoding="utf-8"))
                     items = data.get(container, data.get(container.rstrip("s"), []))
                     storage = getattr(self, container)
                     for item in items:

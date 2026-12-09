@@ -1,57 +1,105 @@
-import os
+"""
+Generate the canonical 30-line `submission.jsonl` from `dataset/expanded/test_pairs.json`.
+
+Usage:
+    python generate_submission.py
+"""
+
+from __future__ import annotations
+
+import argparse
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
-# Provide a dummy key just so genai.Client() doesn't crash on import
-os.environ["GEMINI_API_KEY"] = os.environ.get("GEMINI_API_KEY", "dummy_key_for_import")
+from composer import get_genai_client, load_env_file  # noqa: E402
 
-from bot import generate_composition
+load_env_file()
 
-def main():
-    base_dir = Path(r"C:\Users\Dell\.gemini\antigravity\scratch\magicpin-ai-challenge\dataset\expanded")
-    
-    # Load all triggers
-    trigger_files = sorted(list((base_dir / "triggers").glob("*.json")))[:30]
-    
-    out_file = Path(r"C:\Users\Dell\.gemini\antigravity\scratch\magicpin-ai-challenge\submission.jsonl")
-    
-    print(f"Generating for {len(trigger_files)} triggers...")
-    
+from bot import compose  # noqa: E402
+
+
+def ensure_expanded_dataset(base_dir: Path) -> Path:
+    expanded_dir = base_dir / "dataset" / "expanded"
+    if not (expanded_dir / "test_pairs.json").exists():
+        subprocess.run(
+            [
+                sys.executable,
+                str(base_dir / "dataset" / "generate_dataset.py"),
+                "--seed-dir",
+                str(base_dir / "dataset"),
+                "--out",
+                str(expanded_dir),
+            ],
+            check=True,
+        )
+    return expanded_dir
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--allow-fallback",
+        action="store_true",
+        help="Allow generating submission.jsonl using deterministic grounded fallback without GEMINI_API_KEY.",
+    )
+    args = parser.parse_args()
+
+    if get_genai_client() is None and not args.allow_fallback:
+        print(
+            "ERROR: GEMINI_API_KEY is not set. Set GEMINI_API_KEY in .env or environment "
+            "(or pass --allow-fallback to test with grounded deterministic fallback).",
+            file=sys.stderr,
+        )
+        return 1
+
+    repo_dir = Path(__file__).resolve().parent
+    expanded_dir = ensure_expanded_dataset(repo_dir)
+    pairs = json.loads((expanded_dir / "test_pairs.json").read_text(encoding="utf-8"))["pairs"]
+
+    out_file = repo_dir / "submission.jsonl"
+    print(f"Generating submission for {len(pairs)} canonical test pairs...")
+
     with open(out_file, "w", encoding="utf-8") as f:
-        for idx, t_file in enumerate(trigger_files):
-            with open(t_file, encoding="utf-8") as tf:
-                trigger = json.load(tf)
-                
-            merchant_id = trigger.get("merchant_id")
-            customer_id = trigger.get("customer_id")
-            
-            with open(base_dir / "merchants" / f"{merchant_id}.json", encoding="utf-8") as mf:
-                merchant = json.load(mf)
-                
-            category_slug = merchant.get("category_slug")
-            with open(base_dir / "categories" / f"{category_slug}.json", encoding="utf-8") as cf:
-                category = json.load(cf)
-                
-            customer = None
-            if customer_id:
-                with open(base_dir / "customers" / f"{customer_id}.json", encoding="utf-8") as c_f:
-                    customer = json.load(c_f)
-                    
-            res = generate_composition(category, merchant, trigger, customer)
-            
-            # Format expected: {"test_id": "T01", "body": "...", "cta": "...", "send_as": "...", "suppression_key": "...", "rationale": "..."}
-            submission = {
-                "test_id": f"T{idx+1:02d}",
-                "body": res.get("body", "Hello, this is a placeholder message."),
-                "cta": res.get("cta", "open_ended"),
-                "send_as": res.get("send_as", "vera"),
-                "suppression_key": trigger.get("suppression_key", ""),
-                "rationale": res.get("rationale", "Generated fallback rationale")
+        for pair in pairs:
+            test_id = pair["test_id"]
+            trg_id = pair["trigger_id"]
+            mid = pair["merchant_id"]
+            cid = pair.get("customer_id")
+
+            trigger = json.loads(
+                (expanded_dir / "triggers" / f"{trg_id}.json").read_text(encoding="utf-8")
+            )
+            merchant = json.loads(
+                (expanded_dir / "merchants" / f"{mid}.json").read_text(encoding="utf-8")
+            )
+            cat_slug = merchant["category_slug"]
+            category = json.loads(
+                (expanded_dir / "categories" / f"{cat_slug}.json").read_text(encoding="utf-8")
+            )
+            customer = (
+                json.loads((expanded_dir / "customers" / f"{cid}.json").read_text(encoding="utf-8"))
+                if cid
+                else None
+            )
+
+            res = compose(category, merchant, trigger, customer)
+            row = {
+                "test_id": test_id,
+                "body": res["body"],
+                "cta": res["cta"],
+                "send_as": res["send_as"],
+                "suppression_key": res["suppression_key"],
+                "rationale": res["rationale"],
             }
-            f.write(json.dumps(submission) + "\n")
-            print(f"Generated T{idx+1:02d}")
-            
-    print("Done! Check submission.jsonl")
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            print(f"  {test_id} [{cat_slug}/{trigger['kind']}] -> {res['send_as']} ({len(res['body'])} chars)")
+
+    print(f"Wrote {len(pairs)} lines to {out_file}")
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
