@@ -44,10 +44,10 @@ from composer import (
 
 load_env_file()
 
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.0.2"
 MAX_ACTIONS_PER_TICK = 20
-TICK_TIMEOUT_BUDGET_SECONDS = 10.5
-PER_CALL_TIMEOUT_SECONDS = 8.0
+TICK_TIMEOUT_BUDGET_SECONDS = 11.5
+PER_CALL_TIMEOUT_SECONDS = 9.0
 VALID_SCOPES = {"category", "merchant", "customer", "trigger"}
 
 app = FastAPI(title="Vera AI Challenge Bot", version=APP_VERSION)

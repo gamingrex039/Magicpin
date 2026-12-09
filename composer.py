@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, Optional
@@ -41,6 +42,17 @@ def load_env_file() -> None:
 load_env_file()
 
 DEFAULT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+FALLBACK_MODELS = [
+    m
+    for m in [
+        DEFAULT_MODEL,
+        os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-4-hydrogen"),
+        "gemini-3.5-flash-lite",
+    ]
+    if m
+]
+# Deduplicate while preserving order
+MODEL_CHAIN = list(dict.fromkeys(FALLBACK_MODELS))
 DEFAULT_SEED = 20260426
 
 # ---------------------------------------------------------------------------
@@ -119,9 +131,11 @@ class ReplyOutput(BaseModel):
 # ---------------------------------------------------------------------------
 
 _client: Optional[genai.Client] = None
+_model_cooldown_until: dict[str, float] = {}
 _diagnostics: dict[str, Any] = {
     "llm_configured": False,
     "last_outcome": "not_called",
+    "last_model_used": None,
     "last_error_type": None,
     "last_error_message": None,
     "last_latency_ms": None,
@@ -135,19 +149,25 @@ def get_diagnostics() -> dict[str, Any]:
         **_diagnostics,
         "llm_configured": bool(api_key and api_key != "dummy_key_for_import"),
         "model": DEFAULT_MODEL,
+        "model_chain": MODEL_CHAIN,
     }
 
 
-def _record_diag(outcome: str, latency_ms: int, err: Optional[Exception] = None) -> None:
+def _record_diag(
+    outcome: str,
+    latency_ms: int,
+    model_used: Optional[str] = None,
+    err: Optional[Exception] = None,
+) -> None:
     _diagnostics["last_outcome"] = outcome
     _diagnostics["last_latency_ms"] = latency_ms
+    _diagnostics["last_model_used"] = model_used
     if err is None:
         _diagnostics["last_error_type"] = None
         _diagnostics["last_error_message"] = None
     else:
         _diagnostics["last_error_type"] = type(err).__name__
         msg = str(err)
-        # Scrub anything resembling an API key
         msg = re.sub(r"AIza[0-9A-Za-z_-]{20,}", "<redacted>", msg)
         _diagnostics["last_error_message"] = msg[:240]
 
@@ -162,7 +182,7 @@ def get_genai_client() -> Optional[genai.Client]:
         _client = genai.Client(
             api_key=api_key,
             http_options={
-                "timeout": 7500,
+                "timeout": 4500,
                 "retry_options": {"attempts": 1},
             },
         )
@@ -170,9 +190,24 @@ def get_genai_client() -> Optional[genai.Client]:
 
 
 def reset_genai_client() -> None:
-    """Reset the cached client (useful in tests or key rotation)."""
+    """Reset the cached client and model cooldowns (useful in tests or key rotation)."""
     global _client
     _client = None
+    _model_cooldown_until.clear()
+
+
+def _active_model_chain() -> list[str]:
+    """Return candidate models prioritizing non-cooled-down models, keeping cooled ones as last resort."""
+    now = time.time()
+    healthy = [m for m in MODEL_CHAIN if _model_cooldown_until.get(m, 0) <= now]
+    cooled = [m for m in MODEL_CHAIN if _model_cooldown_until.get(m, 0) > now]
+    return healthy + cooled
+
+
+def _maybe_cooldown_model(model_name: str, exc: Exception) -> None:
+    msg = str(exc).lower()
+    if any(code in msg for code in ("503", "429", "service_unavailable", "resource_exhausted", "overloaded", "high demand")):
+        _model_cooldown_until[model_name] = time.time() + 60.0
 
 
 # ---------------------------------------------------------------------------
@@ -587,6 +622,17 @@ def grounded_fallback_compose(brief: dict[str, Any]) -> dict[str, Any]:
             if labels:
                 slot_clause = f" Available slots: {' or '.join(labels)}."
                 cta = "multi_choice_slot"
+                if len(labels) >= 2:
+                    if hinglish:
+                        slot_cta = f"Reply 1 for {labels[0]}, 2 for {labels[1]}, ya apna preferred time batayein."
+                    else:
+                        slot_cta = f"Reply 1 for {labels[0]}, 2 for {labels[1]}, or tell us a time that works."
+                else:
+                    slot_cta = f"Reply YES for {labels[0]} or suggest another time."
+            else:
+                slot_cta = ""
+        else:
+            slot_cta = ""
 
         if kind == "chronic_refill_due" and payload.get("molecule_list"):
             mols = ", ".join(payload["molecule_list"])
@@ -604,16 +650,12 @@ def grounded_fallback_compose(brief: dict[str, Any]) -> dict[str, Any]:
             cta = "binary_confirm_cancel"
         elif hinglish:
             visit_note = f" (last visit: {last_visit})" if last_visit else ""
-            body = (
-                f"Hi {c_sal}, {m_name} ({loc}) se message hai{visit_note}.{offer_clause}{slot_clause} "
-                f"Kya hum aapke liye next visit slot reserve karein? Reply YES to confirm."
-            )
+            ask = slot_cta or "Kya hum aapke liye next visit slot reserve karein? Reply YES to confirm."
+            body = f"Hi {c_sal}, {m_name} ({loc}) se message hai{visit_note}.{offer_clause}{slot_clause} {ask}"
         else:
             visit_note = f", checking in since your last visit on {last_visit}" if last_visit else ""
-            body = (
-                f"Hi {c_sal}, {sal} from {m_name} ({loc}) here{visit_note}.{offer_clause}{slot_clause} "
-                f"Would you like us to reserve a convenient slot for you? Reply YES to confirm."
-            )
+            ask = slot_cta or "Would you like us to reserve a convenient slot for you? Reply YES to confirm."
+            body = f"Hi {c_sal}, {sal} from {m_name} ({loc}) here{visit_note}.{offer_clause}{slot_clause} {ask}"
         return validate_and_clean_composition(
             {
                 "body": body,
@@ -729,14 +771,12 @@ async def compose_async(
     merchant: dict[str, Any],
     trigger: dict[str, Any],
     customer: Optional[dict[str, Any]] = None,
-    timeout_seconds: float = 8.0,
+    timeout_seconds: float = 9.0,
 ) -> dict[str, Any]:
     """
-    Asynchronously compose a message using Gemini 3.8 Flash structured outputs.
+    Asynchronously compose a message using Gemini structured outputs with multi-model fallback.
     Validates against category taboos and falls back to grounded deterministic composition on timeout/error.
     """
-    import time as _time
-
     brief = build_grounded_brief(category, merchant, trigger, customer)
     client = get_genai_client()
     if client is None:
@@ -745,47 +785,24 @@ async def compose_async(
 
     prompt = _build_compose_input(brief)
     schema = CompositionOutput.model_json_schema()
-    t0 = _time.time()
+    t0 = time.time()
+    last_exc: Optional[Exception] = None
 
-    try:
-        interaction = await asyncio.wait_for(
-            client.aio.interactions.create(
-                model=DEFAULT_MODEL,
-                system_instruction=COMPOSER_SYSTEM_PROMPT,
-                input=prompt,
-                store=False,
-                generation_config={
-                    "thinking_level": "low",
-                    "seed": DEFAULT_SEED,
-                    "max_output_tokens": 700,
-                },
-                response_format={
-                    "type": "text",
-                    "mime_type": "application/json",
-                    "schema": schema,
-                },
-            ),
-            timeout=timeout_seconds,
-        )
-        parsed = _extract_interaction_json(interaction)
-        result = validate_and_clean_composition(parsed, brief)
-
-        # Validate against taboo words; attempt one fast corrective pass if violated
-        _, violations = _sanitize_taboos(result["body"], brief["taboo_phrases"])
-        if violations:
-            retry_prompt = (
-                f"{prompt}\n\nPREVIOUS DRAFT VIOLATED TABOO WORDS {violations}. "
-                f"Rewrite completely WITHOUT using any of {brief['taboo_phrases']}."
-            )
-            retry_interaction = await asyncio.wait_for(
+    for model_name in _active_model_chain():
+        remaining = timeout_seconds - (time.time() - t0)
+        if remaining <= 1.0:
+            break
+        per_model_timeout = min(5.0, remaining)
+        try:
+            interaction = await asyncio.wait_for(
                 client.aio.interactions.create(
-                    model=DEFAULT_MODEL,
+                    model=model_name,
                     system_instruction=COMPOSER_SYSTEM_PROMPT,
-                    input=retry_prompt,
+                    input=prompt,
                     store=False,
                     generation_config={
                         "thinking_level": "low",
-                        "seed": DEFAULT_SEED + 1,
+                        "seed": DEFAULT_SEED,
                         "max_output_tokens": 700,
                     },
                     response_format={
@@ -794,23 +811,53 @@ async def compose_async(
                         "schema": schema,
                     },
                 ),
-                timeout=4.0,
+                timeout=per_model_timeout,
             )
-            parsed_retry = _extract_interaction_json(retry_interaction)
-            result = validate_and_clean_composition(parsed_retry, brief)
-            _, still_bad = _sanitize_taboos(result["body"], brief["taboo_phrases"])
-            if still_bad:
-                _record_diag("taboo_fallback", int((_time.time() - t0) * 1000))
-                return grounded_fallback_compose(brief)
+            parsed = _extract_interaction_json(interaction)
+            result = validate_and_clean_composition(parsed, brief)
 
-        if not result["body"]:
-            _record_diag("empty_fallback", int((_time.time() - t0) * 1000))
-            return grounded_fallback_compose(brief)
-        _record_diag("ok", int((_time.time() - t0) * 1000))
-        return result
-    except Exception as exc:
-        _record_diag("error", int((_time.time() - t0) * 1000), exc)
-        return grounded_fallback_compose(brief)
+            _, violations = _sanitize_taboos(result["body"], brief["taboo_phrases"])
+            if violations:
+                retry_prompt = (
+                    f"{prompt}\n\nPREVIOUS DRAFT VIOLATED TABOO WORDS {violations}. "
+                    f"Rewrite completely WITHOUT using any of {brief['taboo_phrases']}."
+                )
+                retry_interaction = await asyncio.wait_for(
+                    client.aio.interactions.create(
+                        model=model_name,
+                        system_instruction=COMPOSER_SYSTEM_PROMPT,
+                        input=retry_prompt,
+                        store=False,
+                        generation_config={
+                            "thinking_level": "low",
+                            "seed": DEFAULT_SEED + 1,
+                            "max_output_tokens": 700,
+                        },
+                        response_format={
+                            "type": "text",
+                            "mime_type": "application/json",
+                            "schema": schema,
+                        },
+                    ),
+                    timeout=3.5,
+                )
+                parsed_retry = _extract_interaction_json(retry_interaction)
+                result = validate_and_clean_composition(parsed_retry, brief)
+                _, still_bad = _sanitize_taboos(result["body"], brief["taboo_phrases"])
+                if still_bad:
+                    _record_diag("taboo_fallback", int((time.time() - t0) * 1000), model_name)
+                    return grounded_fallback_compose(brief)
+
+            if result["body"]:
+                _record_diag("ok", int((time.time() - t0) * 1000), model_name)
+                return result
+        except Exception as exc:
+            last_exc = exc
+            _maybe_cooldown_model(model_name, exc)
+            continue
+
+    _record_diag("error", int((time.time() - t0) * 1000), None, last_exc)
+    return grounded_fallback_compose(brief)
 
 
 def compose_sync(
@@ -828,31 +875,33 @@ def compose_sync(
     prompt = _build_compose_input(brief)
     schema = CompositionOutput.model_json_schema()
 
-    try:
-        interaction = client.interactions.create(
-            model=DEFAULT_MODEL,
-            system_instruction=COMPOSER_SYSTEM_PROMPT,
-            input=prompt,
-            store=False,
-            generation_config={
-                "thinking_level": "low",
-                "seed": DEFAULT_SEED,
-                "max_output_tokens": 700,
-            },
-            response_format={
-                "type": "text",
-                "mime_type": "application/json",
-                "schema": schema,
-            },
-        )
-        parsed = _extract_interaction_json(interaction)
-        result = validate_and_clean_composition(parsed, brief)
-        _, violations = _sanitize_taboos(result["body"], brief["taboo_phrases"])
-        if violations or not result["body"]:
-            return grounded_fallback_compose(brief)
-        return result
-    except Exception:
-        return grounded_fallback_compose(brief)
+    for model_name in _active_model_chain():
+        try:
+            interaction = client.interactions.create(
+                model=model_name,
+                system_instruction=COMPOSER_SYSTEM_PROMPT,
+                input=prompt,
+                store=False,
+                generation_config={
+                    "thinking_level": "low",
+                    "seed": DEFAULT_SEED,
+                    "max_output_tokens": 700,
+                },
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": schema,
+                },
+            )
+            parsed = _extract_interaction_json(interaction)
+            result = validate_and_clean_composition(parsed, brief)
+            _, violations = _sanitize_taboos(result["body"], brief["taboo_phrases"])
+            if not violations and result["body"]:
+                return result
+        except Exception as exc:
+            _maybe_cooldown_model(model_name, exc)
+            continue
+    return grounded_fallback_compose(brief)
 
 
 # ---------------------------------------------------------------------------
@@ -979,7 +1028,7 @@ def _deterministic_action_reply(
         )
     else:
         detail = f" around {topic}" if topic else ""
-        offer_bit = f" featuring {offers[0]}" if offers else ""
+        offer_bit = f" featuring {offers[0]}" if (offers and offers[0] != topic) else ""
         body = (
             f"Done, {sal}. Preparing your {m_name} ({loc}) draft{detail}{offer_bit} right now — "
             f"here is the next step: review the copy below and reply CONFIRM to push it live."
@@ -1159,85 +1208,92 @@ async def generate_reply_async(
         + json.dumps(reply_context, indent=2, ensure_ascii=False)
     )
 
-    try:
-        interaction = await asyncio.wait_for(
-            client.aio.interactions.create(
-                model=DEFAULT_MODEL,
-                system_instruction=REPLY_SYSTEM_PROMPT,
-                input=prompt,
-                store=False,
-                generation_config={
-                    "thinking_level": "low",
-                    "seed": DEFAULT_SEED + turn_number,
-                    "max_output_tokens": 600,
-                },
-                response_format={
-                    "type": "text",
-                    "mime_type": "application/json",
-                    "schema": ReplyOutput.model_json_schema(),
-                },
-            ),
-            timeout=timeout_seconds,
-        )
-        res = _extract_interaction_json(interaction)
-        action = res.get("action")
-        if action not in {"send", "wait", "end"}:
-            action = "send"
+    t0 = time.time()
+    for model_name in _active_model_chain():
+        remaining = timeout_seconds - (time.time() - t0)
+        if remaining <= 1.0:
+            break
+        try:
+            interaction = await asyncio.wait_for(
+                client.aio.interactions.create(
+                    model=model_name,
+                    system_instruction=REPLY_SYSTEM_PROMPT,
+                    input=prompt,
+                    store=False,
+                    generation_config={
+                        "thinking_level": "low",
+                        "seed": DEFAULT_SEED + turn_number,
+                        "max_output_tokens": 600,
+                    },
+                    response_format={
+                        "type": "text",
+                        "mime_type": "application/json",
+                        "schema": ReplyOutput.model_json_schema(),
+                    },
+                ),
+                timeout=min(5.0, remaining),
+            )
+            res = _extract_interaction_json(interaction)
+            action = res.get("action")
+            if action not in {"send", "wait", "end"}:
+                action = "send"
 
-        if action == "wait":
-            return {
-                "action": "wait",
-                "wait_seconds": int(res.get("wait_seconds") or 1800),
-                "rationale": res.get("rationale") or "Backing off briefly per merchant signal.",
-            }
+            if action == "wait":
+                return {
+                    "action": "wait",
+                    "wait_seconds": int(res.get("wait_seconds") or 1800),
+                    "rationale": res.get("rationale") or "Backing off briefly per merchant signal.",
+                }
 
-        if action == "end":
-            return {
-                "action": "end",
-                "rationale": res.get("rationale") or "Gracefully ending conversation.",
-            }
+            if action == "end":
+                return {
+                    "action": "end",
+                    "rationale": res.get("rationale") or "Gracefully ending conversation.",
+                }
 
-        body = (res.get("body") or "").strip()
-        body = re.sub(r"https?://\S+", "", body).strip()
+            body = (res.get("body") or "").strip()
+            body = re.sub(r"https?://\S+", "", body).strip()
 
-        # Guard against qualifying regression after explicit commitment
-        if commitment:
-            qualifying_phrases = ["would you", "do you", "can you tell", "what if", "how about"]
-            if any(q in body.lower() for q in qualifying_phrases) or not body:
+            if commitment:
+                qualifying_phrases = ["would you", "do you", "can you tell", "what if", "how about"]
+                if any(q in body.lower() for q in qualifying_phrases) or not body:
+                    return _deterministic_action_reply(
+                        merchant, category, trigger, turns, latest_message, hinglish
+                    )
+
+            if not body:
                 return _deterministic_action_reply(
                     merchant, category, trigger, turns, latest_message, hinglish
                 )
 
-        if not body:
-            return _deterministic_action_reply(
-                merchant, category, trigger, turns, latest_message, hinglish
-            )
+            body = _avoid_repetition(body, prior_bot_bodies)
+            cta = res.get("cta") or "open_ended"
+            if cta not in {"binary_yes_no", "binary_confirm_cancel", "open_ended", "multi_choice_slot", "none"}:
+                cta = "open_ended"
 
-        body = _avoid_repetition(body, prior_bot_bodies)
-        cta = res.get("cta") or "open_ended"
-        if cta not in {"binary_yes_no", "binary_confirm_cancel", "open_ended", "multi_choice_slot", "none"}:
-            cta = "open_ended"
+            return {
+                "action": "send",
+                "body": body,
+                "cta": cta,
+                "rationale": res.get("rationale") or "Responded to merchant message using grounded context.",
+            }
+        except Exception as exc:
+            _maybe_cooldown_model(model_name, exc)
+            continue
 
-        return {
-            "action": "send",
-            "body": body,
-            "cta": cta,
-            "rationale": res.get("rationale") or "Responded to merchant message using grounded context.",
-        }
-    except Exception:
-        if commitment:
-            return _deterministic_action_reply(
-                merchant, category, trigger, turns, latest_message, hinglish
-            )
-        return {
-            "action": "send",
-            "body": _avoid_repetition(
-                "Got it — preparing your update now. Reply CONFIRM when you're ready for me to push it live.",
-                prior_bot_bodies,
-            ),
-            "cta": "binary_confirm_cancel",
-            "rationale": "Fallback action-oriented reply after transient timeout/error.",
-        }
+    if commitment:
+        return _deterministic_action_reply(
+            merchant, category, trigger, turns, latest_message, hinglish
+        )
+    return {
+        "action": "send",
+        "body": _avoid_repetition(
+            "Got it — preparing your update now. Reply CONFIRM when you're ready for me to push it live.",
+            prior_bot_bodies,
+        ),
+        "cta": "binary_confirm_cancel",
+        "rationale": "Fallback action-oriented reply after transient timeout/error.",
+    }
 
 
 def make_suppression_cache_key(

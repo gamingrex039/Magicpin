@@ -506,6 +506,54 @@ class TestVeraBotEndpoints(unittest.TestCase):
         self.assertIn(new_digest["id"], digest_ids)
         self.assertEqual(brief["matched_digest_item"]["id"], new_digest["id"])
 
+    def test_multi_model_fallback_on_503_service_unavailable(self) -> None:
+        good_payload = json.dumps(
+            {
+                "body": "Dr. Meera, JIDA Oct 2026 (p.14) reported 38% lower caries recurrence with 3-mo recall across 2,100 patients. Want the 2-min abstract?",
+                "cta": "binary_yes_no",
+                "send_as": "vera",
+                "template_name": "vera_research_digest_v1",
+                "template_params": ["Dr. Meera", "JIDA Oct 2026", "38% lower caries"],
+                "rationale": "Fallback Gemini model succeeded after 503 on primary.",
+            }
+        )
+
+        async def _fake_create(**kwargs):
+            if kwargs["model"] == "gemini-3.8-flash":
+                raise RuntimeError("Error code: 503 - service_unavailable high demand")
+            return SimpleNamespace(output_text=good_payload)
+
+        mock_client = MagicMock()
+        mock_client.aio.interactions.create = AsyncMock(side_effect=_fake_create)
+
+        self.client.post(
+            "/v1/context",
+            json={"scope": "category", "context_id": "dentists", "version": 1, "payload": self.categories["dentists"], "delivered_at": "2026-04-26T09:00:00Z"},
+        )
+        meera = self.merchants["m_001_drmeera_dentist_delhi"]
+        self.client.post(
+            "/v1/context",
+            json={"scope": "merchant", "context_id": meera["merchant_id"], "version": 1, "payload": meera, "delivered_at": "2026-04-26T09:00:00Z"},
+        )
+        trg = self.triggers["trg_001_research_digest_dentists"]
+        self.client.post(
+            "/v1/context",
+            json={"scope": "trigger", "context_id": trg["id"], "version": 1, "payload": trg, "delivered_at": "2026-04-26T09:00:00Z"},
+        )
+
+        with patch.object(composer, "get_genai_client", return_value=mock_client):
+            res = self.client.post(
+                "/v1/tick",
+                json={"now": "2026-04-26T10:35:00Z", "available_triggers": [trg["id"]]},
+            )
+        self.assertEqual(res.status_code, 200)
+        actions = res.json()["actions"]
+        self.assertEqual(len(actions), 1)
+        self.assertIn("2,100 patients", actions[0]["body"])
+        diag = self.client.get("/v1/diagnostics").json()
+        self.assertEqual(diag["last_outcome"], "ok")
+        self.assertEqual(diag["last_model_used"], "gemini-4-hydrogen")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
