@@ -1,7 +1,7 @@
 # Vera AI Challenge — Grounded 4-Context Merchant & Customer Assistant
 
 ## Approach
-We built a deterministic, context-grounded composition and multi-turn orchestration engine (`bot.py`, `composer.py`, `conversation_handlers.py`) powered by `gemini-3.8-flash` via the modern `google-genai` Interactions API (`store=False`, `thinking_level="low"`, `seed=20260426`, Pydantic `response_format` JSON schema).
+We built a deterministic, context-grounded composition and multi-turn orchestration engine (`bot.py`, `composer.py`, `conversation_handlers.py`) powered by `gemini-3.5-flash-lite` (with automatic failover across `gemini-3.1-flash-lite`, `gemini-4-hydrogen`, and `gemini-3.8-flash`) via the modern `google-genai` Interactions API (`store=False`, `thinking_level="low"`, `seed=20260426`, Pydantic `response_format` JSON schema).
 
 ### Architecture
 1. **Stateful Versioned Context Store (`POST /v1/context`, `GET /v1/healthz`, `POST /v1/teardown`)**:

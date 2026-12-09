@@ -41,13 +41,13 @@ def load_env_file() -> None:
 
 load_env_file()
 
-DEFAULT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")
+DEFAULT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 FALLBACK_MODELS = [
     m
     for m in [
         DEFAULT_MODEL,
-        os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite"),
-        "gemini-3.1-flash-lite",
+        os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.1-flash-lite"),
+        "gemini-4-hydrogen",
         "gemini-3.8-flash",
     ]
     if m
@@ -210,6 +210,9 @@ def _maybe_cooldown_model(model_name: str, exc: Exception) -> None:
         _model_cooldown_until[model_name] = time.time() + 60.0
         return
     msg = str(exc).lower()
+    if "per day" in msg or "daily" in msg:
+        _model_cooldown_until[model_name] = time.time() + 3600.0
+        return
     if any(code in msg for code in ("503", "429", "service_unavailable", "resource_exhausted", "overloaded", "high demand")):
         _model_cooldown_until[model_name] = time.time() + 60.0
 
