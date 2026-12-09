@@ -44,7 +44,7 @@ from composer import (
 
 load_env_file()
 
-APP_VERSION = "2.0.6"
+APP_VERSION = "2.0.7"
 MAX_ACTIONS_PER_TICK = 20
 TICK_TIMEOUT_BUDGET_SECONDS = 12.0
 PER_CALL_TIMEOUT_SECONDS = 10.0
@@ -138,6 +138,23 @@ class ReplyBody(BaseModel):
 # ---------------------------------------------------------------------------
 # Endpoints
 # ---------------------------------------------------------------------------
+
+
+@app.get("/")
+async def root() -> dict[str, Any]:
+    """Friendly root landing route so visiting the base URL shows live status."""
+    return {
+        "status": "ok",
+        "service": "Vera AI Challenge Bot",
+        "version": APP_VERSION,
+        "endpoints": [
+            "GET /v1/healthz",
+            "GET /v1/metadata",
+            "POST /v1/context",
+            "POST /v1/tick",
+            "POST /v1/reply",
+        ],
+    }
 
 
 @app.get("/v1/healthz")
@@ -465,7 +482,11 @@ async def reply(body: ReplyBody) -> dict[str, Any]:
     elif action == "end":
         conv_state["status"] = "ended"
         merchant_auto_streaks.pop(streak_key, None)
-        if merchant_id and is_hostile_or_opt_out(body.message):
+        if (
+            merchant_id
+            and conv_id in tick_created_conversations
+            and is_hostile_or_opt_out(body.message)
+        ):
             now_dt = parse_iso_dt(body.received_at) or datetime.now(timezone.utc)
             merchant_suppressed_until[merchant_id] = now_dt + timedelta(days=30)
 

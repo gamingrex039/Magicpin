@@ -52,6 +52,10 @@ class TestVeraBotEndpoints(unittest.TestCase):
         composer.reset_genai_client()
 
     def test_healthz_and_metadata(self) -> None:
+        root = self.client.get("/")
+        self.assertEqual(root.status_code, 200)
+        self.assertEqual(root.json()["status"], "ok")
+
         h = self.client.get("/v1/healthz")
         self.assertEqual(h.status_code, 200)
         self.assertEqual(
@@ -371,10 +375,22 @@ class TestVeraBotEndpoints(unittest.TestCase):
         self.assertFalse(any(q in body_lower for q in ("would you", "do you", "can you tell", "what if", "how about")))
         self.assertTrue(any(a in body_lower for a in ("done", "sending", "draft", "here", "confirm", "proceed", "next")))
 
+        # Also verify tick-initiated conversation hostile reply suppresses future merchant ticks
+        trg_init = self.triggers["trg_002_compliance_dci_radiograph"]
+        self.client.post(
+            "/v1/context",
+            json={"scope": "trigger", "context_id": trg_init["id"], "version": 1, "payload": trg_init, "delivered_at": "2026-04-26T10:50:00Z"},
+        )
+        with patch.object(composer, "get_genai_client", return_value=None):
+            t_init = self.client.post(
+                "/v1/tick",
+                json={"now": "2026-04-26T10:55:00Z", "available_triggers": [trg_init["id"]]},
+            )
+        init_cid = t_init.json()["actions"][0]["conversation_id"]
         hostile = self.client.post(
             "/v1/reply",
             json={
-                "conversation_id": "conv_hostile",
+                "conversation_id": init_cid,
                 "merchant_id": meera["merchant_id"],
                 "customer_id": None,
                 "from_role": "merchant",

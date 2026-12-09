@@ -169,7 +169,7 @@ def _record_diag(
     else:
         _diagnostics["last_error_type"] = type(err).__name__
         msg = str(err)
-        msg = re.sub(r"AIza[0-9A-Za-z_-]{20,}", "<redacted>", msg)
+        msg = re.sub(r"(?:AIza|AQ\.)[0-9A-Za-z_.-]{20,}", "<redacted>", msg)
         _diagnostics["last_error_message"] = msg[:240]
 
 
