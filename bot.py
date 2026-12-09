@@ -177,17 +177,18 @@ async def diagnostics() -> dict[str, Any]:
 
 @app.get("/v1/metadata")
 async def metadata() -> dict[str, Any]:
-    members_raw = os.environ.get("BOT_TEAM_MEMBERS", "Kanishk")
+    team_name = os.environ.get("BOT_TEAM_NAME", "Vera Challenge Candidate")
+    members_raw = os.environ.get("BOT_TEAM_MEMBERS", team_name)
     members = [m.strip() for m in members_raw.split(",") if m.strip()]
     return {
-        "team_name": os.environ.get("BOT_TEAM_NAME", "Kanishk"),
+        "team_name": team_name,
         "team_members": members,
         "model": DEFAULT_MODEL,
         "approach": (
             "4-context grounded pre-analysis + Gemini structured Interactions API "
             "with multi-model failover + category voice/taboo validation + replay state machine"
         ),
-        "contact_email": os.environ.get("BOT_CONTACT_EMAIL", "kanishk@example.com"),
+        "contact_email": os.environ.get("BOT_CONTACT_EMAIL", "candidate@example.com"),
         "version": APP_VERSION,
         "submitted_at": os.environ.get("BOT_SUBMITTED_AT", "2026-12-09T08:00:00Z"),
     }

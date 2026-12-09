@@ -11,8 +11,8 @@ services:
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
       - key: BOT_TEAM_NAME
-        value: Kanishk
+        sync: false
       - key: BOT_TEAM_MEMBERS
-        value: Kanishk
+        sync: false
       - key: BOT_CONTACT_EMAIL
         sync: false
