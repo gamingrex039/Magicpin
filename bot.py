@@ -44,7 +44,7 @@ from composer import (
 
 load_env_file()
 
-APP_VERSION = "2.0.3"
+APP_VERSION = "2.0.4"
 MAX_ACTIONS_PER_TICK = 20
 TICK_TIMEOUT_BUDGET_SECONDS = 12.0
 PER_CALL_TIMEOUT_SECONDS = 10.0

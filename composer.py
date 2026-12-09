@@ -205,6 +205,9 @@ def _active_model_chain() -> list[str]:
 
 
 def _maybe_cooldown_model(model_name: str, exc: Exception) -> None:
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
+        _model_cooldown_until[model_name] = time.time() + 60.0
+        return
     msg = str(exc).lower()
     if any(code in msg for code in ("503", "429", "service_unavailable", "resource_exhausted", "overloaded", "high demand")):
         _model_cooldown_until[model_name] = time.time() + 60.0
