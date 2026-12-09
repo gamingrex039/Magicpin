@@ -9,7 +9,7 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL
-        value: gemini-3.8-flash
+        value: gemini-4-hydrogen
       - key: BOT_TEAM_NAME
         value: Kanishk
       - key: BOT_TEAM_MEMBERS

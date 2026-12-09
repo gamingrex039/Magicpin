@@ -64,7 +64,7 @@ class TestVeraBotEndpoints(unittest.TestCase):
         data = m.json()
         for key in ("team_name", "team_members", "model", "approach", "contact_email", "version", "submitted_at"):
             self.assertIn(key, data)
-        self.assertEqual(data["model"], "gemini-3.8-flash")
+        self.assertEqual(data["model"], composer.DEFAULT_MODEL)
 
     def test_context_idempotency_conflict_and_atomic_bump(self) -> None:
         bad = self.client.post(
@@ -440,7 +440,7 @@ class TestVeraBotEndpoints(unittest.TestCase):
         self.assertIn("JIDA Oct 2026", actions[0]["body"])
         mock_client.aio.interactions.create.assert_awaited_once()
         call_kwargs = mock_client.aio.interactions.create.call_args.kwargs
-        self.assertEqual(call_kwargs["model"], "gemini-3.8-flash")
+        self.assertEqual(call_kwargs["model"], composer.DEFAULT_MODEL)
         self.assertFalse(call_kwargs["store"])
         self.assertEqual(call_kwargs["generation_config"]["thinking_level"], "low")
         self.assertIn("seed", call_kwargs["generation_config"])
@@ -519,7 +519,7 @@ class TestVeraBotEndpoints(unittest.TestCase):
         )
 
         async def _fake_create(**kwargs):
-            if kwargs["model"] == "gemini-3.8-flash":
+            if kwargs["model"] == composer.DEFAULT_MODEL:
                 raise RuntimeError("Error code: 503 - service_unavailable high demand")
             return SimpleNamespace(output_text=good_payload)
 
@@ -552,7 +552,7 @@ class TestVeraBotEndpoints(unittest.TestCase):
         self.assertIn("2,100 patients", actions[0]["body"])
         diag = self.client.get("/v1/diagnostics").json()
         self.assertEqual(diag["last_outcome"], "ok")
-        self.assertEqual(diag["last_model_used"], "gemini-4-hydrogen")
+        self.assertEqual(diag["last_model_used"], composer.MODEL_CHAIN[1])
 
 
 if __name__ == "__main__":

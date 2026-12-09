@@ -41,13 +41,13 @@ def load_env_file() -> None:
 
 load_env_file()
 
-DEFAULT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.8-flash")
+DEFAULT_MODEL = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")
 FALLBACK_MODELS = [
     m
     for m in [
         DEFAULT_MODEL,
-        os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-4-hydrogen"),
-        "gemini-3.5-flash-lite",
+        os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite"),
+        "gemini-3.8-flash",
     ]
     if m
 ]
@@ -792,7 +792,7 @@ async def compose_async(
         remaining = timeout_seconds - (time.time() - t0)
         if remaining <= 1.0:
             break
-        per_model_timeout = min(5.0, remaining)
+        per_model_timeout = min(5.5, remaining)
         try:
             interaction = await asyncio.wait_for(
                 client.aio.interactions.create(

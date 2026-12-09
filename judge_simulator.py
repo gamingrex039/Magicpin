@@ -48,7 +48,7 @@ LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "gemini")
 LLM_API_KEY = os.environ.get("GEMINI_API_KEY", "")  # <-- PUT YOUR API KEY HERE
 
 # Model to use (leave empty for default, or specify like "gpt-4o", "claude-3-5-sonnet-20241022", etc.)
-LLM_MODEL = os.environ.get("LLM_MODEL", "gemini-3.8-flash")
+LLM_MODEL = os.environ.get("LLM_MODEL", "gemini-4-hydrogen")
 
 # For Ollama only: local server URL
 OLLAMA_URL = "http://localhost:11434"
