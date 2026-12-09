@@ -47,6 +47,7 @@ FALLBACK_MODELS = [
     for m in [
         DEFAULT_MODEL,
         os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite"),
+        "gemini-3.1-flash-lite",
         "gemini-3.8-flash",
     ]
     if m
@@ -692,12 +693,20 @@ def grounded_fallback_compose(brief: dict[str, Any]) -> dict[str, Any]:
         )
         cta = "binary_yes_no"
     elif kind == "perf_dip":
-        delta = payload.get("delta_pct") or (perf.get("delta_7d") or {}).get("calls_pct")
-        d_txt = f"{delta * 100:+.0f}%" if isinstance(delta, (int, float)) else "recent dip"
-        body = (
-            f"{sal}, quick alert for {m_name} ({loc}): 7d {payload.get('metric', 'calls')} moved {d_txt}. "
-            f"{perf_note}Want me to check your listing gaps and draft a recovery post? Reply YES."
-        )
+        delta = payload.get("delta_pct")
+        if delta is None:
+            delta = (perf.get("delta_7d") or {}).get("calls_pct")
+        if isinstance(delta, (int, float)) and delta < 0:
+            body = (
+                f"{sal}, quick alert for {m_name} ({loc}): 7d {payload.get('metric', 'calls')} moved {delta * 100:+.0f}%. "
+                f"{perf_note}Want me to check your listing gaps and draft a recovery post? Reply YES."
+            )
+        else:
+            d_txt = f" ({delta * 100:+.0f}% 7d)" if isinstance(delta, (int, float)) else ""
+            body = (
+                f"{sal}, performance check for {m_name} ({loc}){d_txt}: {perf_note}"
+                f"Want me to spotlight your top service in a fresh GBP update this week? Reply YES."
+            )
         cta = "binary_yes_no"
     elif kind == "renewal_due":
         days = payload.get("days_remaining", (brief["subscription"] or {}).get("days_remaining", ""))
